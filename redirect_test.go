@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -138,6 +139,26 @@ func TestRedirectGuardSchemeDowngrade(t *testing.T) {
 	}
 }
 
+func TestRedirectGuardSchemeDowngradeErrorRedactsUserinfo(t *testing.T) {
+	g := newRedirectGuard(redirectConfig{
+		maxRedirects: 10,
+		allowPrivate: true,
+	})
+	// Credentials in URL userinfo must not survive into the returned
+	// error text, which callers commonly log.
+	req := newReq(t, "http://redirect:target-secret@example.com/hop")
+	via := []*http.Request{
+		newReq(t, "https://source:previous-secret@example.com/"),
+	}
+	err := g.check(req, via)
+	if !errors.Is(err, ErrSchemeDowngrade) {
+		t.Fatalf("err = %v, want ErrSchemeDowngrade", err)
+	}
+	if strings.Contains(err.Error(), "previous-secret") || strings.Contains(err.Error(), "target-secret") {
+		t.Errorf("error text leaks password: %v", err)
+	}
+}
+
 func TestRedirectGuardSchemeDowngradeAllowed(t *testing.T) {
 	g := newRedirectGuard(redirectConfig{
 		maxRedirects:   10,
@@ -206,6 +227,52 @@ func TestRedirectGuardCrossOriginScrubsSensitiveHeader(t *testing.T) {
 	}
 	if v := req.Header.Get("X-Custom-Auth"); v != "" {
 		t.Errorf("header still present: %q", v)
+	}
+}
+
+func TestRedirectGuardSensitiveHeaderStaysStrippedAfterCrossOrigin(t *testing.T) {
+	g := newRedirectGuard(redirectConfig{
+		maxRedirects:     10,
+		allowDowngrade:   true,
+		allowPrivate:     true,
+		sensitiveHeaders: []string{"X-Custom-Auth"},
+	})
+
+	tests := []struct {
+		name   string
+		target string
+		via    []string
+	}{
+		{
+			name:   "same origin as previous request",
+			target: "http://b.example.com/2",
+			via:    []string{"http://a.example.com/", "http://b.example.com/1"},
+		},
+		{
+			name:   "returns to initial origin",
+			target: "http://a.example.com/2",
+			via: []string{
+				"http://a.example.com/start",
+				"http://b.example.com/",
+				"http://a.example.com/1",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := newReq(t, tt.target)
+			req.Header.Set("X-Custom-Auth", "restored-by-net-http")
+			via := make([]*http.Request, 0, len(tt.via))
+			for _, target := range tt.via {
+				via = append(via, newReq(t, target))
+			}
+			if err := g.check(req, via); err != nil {
+				t.Fatalf("check: %v", err)
+			}
+			if value := req.Header.Get("X-Custom-Auth"); value != "" {
+				t.Errorf("header restored after cross-origin redirect: %q", value)
+			}
+		})
 	}
 }
 
@@ -437,6 +504,47 @@ func TestSensitiveHeaderStrippedOnCrossOriginRedirectViaClient(t *testing.T) {
 	resp.Body.Close()
 	if v, _ := got.Load().(string); v != "" {
 		t.Errorf("target saw header %q, want empty", v)
+	}
+}
+
+func TestSensitiveHeaderStaysStrippedAcrossRedirectChainViaClient(t *testing.T) {
+	var firstHopGot atomic.Value
+	var secondHopGot atomic.Value
+
+	mux := http.NewServeMux()
+	target := httptest.NewServer(mux)
+	defer target.Close()
+	mux.HandleFunc("/1", func(w http.ResponseWriter, r *http.Request) {
+		firstHopGot.Store(r.Header.Get("X-Custom-Auth"))
+		http.Redirect(w, r, "/2", http.StatusFound)
+	})
+	mux.HandleFunc("/2", func(w http.ResponseWriter, r *http.Request) {
+		secondHopGot.Store(r.Header.Get("X-Custom-Auth"))
+		fmt.Fprint(w, "ok")
+	})
+
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/1", http.StatusFound)
+	}))
+	defer front.Close()
+
+	client := New(
+		WithNoRetries(),
+		WithAllowPrivateRedirects(),
+		WithSensitiveHeaders("X-Custom-Auth"),
+	)
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, front.URL, http.NoBody)
+	req.Header.Set("X-Custom-Auth", "super-secret")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	resp.Body.Close()
+	if value, _ := firstHopGot.Load().(string); value != "" {
+		t.Errorf("first target hop saw header %q, want empty", value)
+	}
+	if value, _ := secondHopGot.Load().(string); value != "" {
+		t.Errorf("second target hop saw header %q, want empty", value)
 	}
 }
 

@@ -145,7 +145,7 @@ func (g *redirectGuard) check(req *http.Request, via []*http.Request) error {
 	if !g.cfg.allowDowngrade && len(via) > 0 {
 		prev := via[len(via)-1].URL
 		if prev.Scheme == "https" && target.Scheme == "http" {
-			return fmt.Errorf("%w: %s -> %s", ErrSchemeDowngrade, prev.String(), target.String())
+			return fmt.Errorf("%w: %s -> %s", ErrSchemeDowngrade, prev.Redacted(), target.Redacted())
 		}
 	}
 
@@ -156,13 +156,18 @@ func (g *redirectGuard) check(req *http.Request, via []*http.Request) error {
 		}
 	}
 
-	// 5. Cross-origin header scrubbing.
-	if len(g.cfg.sensitiveHeaders) > 0 && len(via) > 0 {
-		prev := via[len(via)-1].URL
-		if !sameOrigin(prev, target) {
+	// 5. Cross-origin header scrubbing. net/http copies headers from the
+	// initial request for every redirect, so repeat the scrubbing after any
+	// earlier cross-origin hop instead of checking only the previous request.
+	if len(g.cfg.sensitiveHeaders) > 0 {
+		for _, prev := range via {
+			if sameOrigin(prev.URL, target) {
+				continue
+			}
 			for _, h := range g.cfg.sensitiveHeaders {
 				req.Header.Del(h)
 			}
+			break
 		}
 	}
 
