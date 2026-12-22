@@ -267,3 +267,35 @@ func TestSafetyTransportObservesResponseBodyBytesOnClose(t *testing.T) {
 		t.Errorf("Duration = %s, want positive", got.Duration)
 	}
 }
+
+func TestBodyObserverURLRedactsUserinfo(t *testing.T) {
+	s := &stubTransport{body: "hello"}
+	var got BodyObservation
+	st := &safetyTransport{
+		next: s,
+		cfg: safetyConfig{
+			bodyObserver: func(obs BodyObservation) {
+				got = obs
+			},
+		},
+	}
+	// A URL with userinfo credentials: the observer (often logging to
+	// metrics or logs) must never receive the password.
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://user:secret@x/path", http.NoBody)
+	resp, err := st.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		t.Fatal(err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got.URL, "secret") {
+		t.Errorf("observer URL = %q, leaks password", got.URL)
+	}
+	if got.URL != "http://user:xxxxx@x/path" {
+		t.Errorf("observer URL = %q, want redacted userinfo", got.URL)
+	}
+}

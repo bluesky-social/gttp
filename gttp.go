@@ -753,8 +753,10 @@ func WithStrictSSRFProtection() Option {
 }
 
 // WithSensitiveHeaders marks additional header names to strip when a redirect
-// crosses origins. The stdlib already strips Authorization and cookies; this
-// extends the set for bearer tokens, API keys, and so on.
+// crosses origins. Once a redirect chain crosses origins, the headers remain
+// stripped for the rest of the chain. The standard library separately handles
+// Authorization and cookies; this extends protection to bearer tokens, API
+// keys, and so on.
 func WithSensitiveHeaders(names ...string) Option {
 	return func(c *config) {
 		c.sensitiveHeaders = append([]string(nil), names...)

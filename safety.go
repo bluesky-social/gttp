@@ -110,7 +110,7 @@ func (t *safetyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		decompressGzip: decompressGzip,
 		maxRatio:       t.cfg.maxRatio,
 		bodyObserver:   t.cfg.bodyObserver,
-		observeURL:     req.URL.String(),
+		observeURL:     req.URL.Redacted(),
 		statusCode:     resp.StatusCode,
 		observeStarted: observeStarted,
 	})
